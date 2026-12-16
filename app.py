@@ -108,7 +108,47 @@ def historique(nom_joueur):
         return nom_joueur, None
 
 
-page = st.pills("Rubrique", ["Joueur", "Top"], default="Joueur") or "Joueur"
+page = st.pills("Rubrique", ["Joueur", "Top", "Sélections"], default="Joueur") or "Joueur"
+if page == "Sélections":
+    st.subheader("Sélections du soir (80 % et plus)")
+    nb = st.pills("Derniers matchs", [5, 10], default=10) or 10
+    if st.button("Générer les sélections", type="primary"):
+        try:
+            affiches = {e["shortName"]: [c["team"]["abbreviation"] for c in e["competitions"][0]["competitors"]]
+                        for e in lire(f"{SITE}/scoreboard")["events"]}
+        except Exception as e:
+            st.error(f"ESPN n'a pas répondu : {e}")
+            st.stop()
+        if not affiches:
+            st.warning("Aucun match ce soir.")
+        minimums = {"Points": 10, "Rebonds": 5, "Passes": 4, "3 points réussis": 2}
+        k = (4 * nb + 4) // 5  # 80 % des matchs, arrondi au-dessus
+        limite = pd.Timestamp.now(tz="America/New_York") - pd.Timedelta(days=10)
+        for affiche, equipes_soir in affiches.items():
+            noms = [n for n, j in joueurs.items() if j["equipe"] in equipes_soir]
+            with st.spinner(f"Analyse de {affiche}…"), ThreadPoolExecutor(max_workers=8) as pool:
+                logs = list(pool.map(historique, noms))
+            with st.expander(f"🏀 {affiche}", expanded=True):
+                for stat_nom, plancher in minimums.items():
+                    choix = []
+                    for n, d in logs:
+                        if d is None or len(d) < nb or d["GAME_DATE"].iloc[0] < limite:
+                            continue
+                        v = d[STATS[stat_nom]].sum(axis=1).head(nb)
+                        ligne = int(v.sort_values(ascending=False).iloc[k - 1])
+                        if ligne >= plancher:
+                            choix.append((ligne, int((v >= ligne).sum()), n, joueurs[n]["equipe"]))
+                    st.markdown(f"**{stat_nom}**")
+                    if not choix:
+                        st.write("Aucune sélection.")
+                    for ligne, ok, n, eq in sorted(choix, reverse=True)[:5]:
+                        st.write(f"{n} ({eq}) : {ligne}+ ({ok}/{nb})")
+                rates = sum(d is None for _, d in logs)
+                if rates:
+                    st.caption(f"{rates} joueurs non chargés.")
+        st.caption("Vérifie les blessures avant le match. Ces taux passés ne sont pas des chances de gagner.")
+    st.stop()
+
 if page == "Top":
     st.subheader("Les plus réguliers des matchs du soir")
     stat = st.pills("Statistique", ["Points", "Rebonds", "Passes", "3 points réussis"], default="Points") or "Points"
