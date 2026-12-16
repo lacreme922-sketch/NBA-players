@@ -108,6 +108,27 @@ def historique(nom_joueur):
         return nom_joueur, None
 
 
+def scoreboard(jour):
+    return lire(f"{SITE}/scoreboard", dates=jour.strftime("%Y%m%d")).get("events", [])
+
+
+def clubs(e):
+    return [c["team"]["abbreviation"] for c in e["competitions"][0]["competitors"]]
+
+
+@st.cache_data(ttl=600)
+def soiree():
+    """Matchs pas encore terminés (date US) et équipes qui ont joué la veille."""
+    jour = pd.Timestamp.now(tz="America/New_York")
+    for _ in range(4):
+        events = [e for e in scoreboard(jour) if e["status"]["type"]["state"] != "post"]
+        if events:
+            break
+        jour += pd.Timedelta(days=1)
+    veille = {c for e in scoreboard(jour - pd.Timedelta(days=1)) for c in clubs(e)}
+    return {e["shortName"]: clubs(e) for e in events}, veille
+
+
 page = st.pills("Rubrique", ["Joueur", "Top", "Sélections"], default="Joueur") or "Joueur"
 if page == "Sélections":
     st.subheader("Sélections du soir")
@@ -115,8 +136,7 @@ if page == "Sélections":
     nb = st.pills("Derniers matchs", [5, 10], default=10) or 10
     if st.button("Générer les sélections", type="primary"):
         try:
-            affiches = {e["shortName"]: [c["team"]["abbreviation"] for c in e["competitions"][0]["competitors"]]
-                        for e in lire(f"{SITE}/scoreboard")["events"]}
+            affiches, veille_soir = soiree()
         except Exception as e:
             st.error(f"ESPN n'a pas répondu : {e}")
             st.stop()
@@ -130,6 +150,9 @@ if page == "Sélections":
             with st.spinner(f"Analyse de {affiche}…"), ThreadPoolExecutor(max_workers=8) as pool:
                 logs = list(pool.map(historique, noms))
             with st.expander(f"🏀 {affiche}", expanded=True):
+                for eq in equipes_soir:
+                    if eq in veille_soir:
+                        st.warning(f"{eq} est en back-to-back (a joué la veille)")
                 for stat_nom, plancher in minimums.items():
                     choix = []
                     for n, d in logs:
@@ -159,9 +182,7 @@ if page == "Top":
     taux_min = st.slider("Taux de réussite minimum (%)", 50, 100, 90, 5)
     if st.button("Lancer la recherche", type="primary"):
         try:
-            soir = {c["team"]["abbreviation"]
-                    for e in lire(f"{SITE}/scoreboard")["events"]
-                    for c in e["competitions"][0]["competitors"]}
+            soir = {c for equipes_soir in soiree()[0].values() for c in equipes_soir}
         except Exception as e:
             st.error(f"ESPN n'a pas répondu : {e}")
             st.stop()
@@ -291,7 +312,17 @@ with t1:
 
 with t2:
     equipes = {j["equipe"]: j["equipe_id"] for j in joueurs.values() if j["equipe"] != joueur["equipe"]}
-    adv = st.selectbox("Adversaire du soir", sorted(equipes), index=None, placeholder="Choisis l'équipe")
+    try:
+        affiches_soir, veille_soir = soiree()
+    except Exception:
+        affiches_soir, veille_soir = {}, set()
+    prevu = next((e for paire in affiches_soir.values() if joueur["equipe"] in paire
+                  for e in paire if e != joueur["equipe"]), None)
+    if joueur["equipe"] in veille_soir and prevu:
+        st.warning(f"{joueur['equipe']} est en back-to-back pour son prochain match")
+    options = sorted(equipes)
+    adv = st.selectbox("Adversaire", options, index=options.index(prevu) if prevu in options else None,
+                       placeholder="Choisis l'équipe", key=f"adv-{nom}")
     if adv:
         try:
             deux = [matchs(joueur["id"], a) for a in ("2026-27", "2025-26")]
@@ -299,6 +330,10 @@ with t2:
             face = histo[histo["ADVERSAIRE"].str.split().str[-1] == adv]
             st.write(f"**Face à {adv}** (2 saisons) : "
                      f"{bilan(face[STATS[stat]].sum(axis=1)) if len(face) else 'aucun match'}")
+            if len(face):
+                st.dataframe(face.sort_values("GAME_DATE", ascending=False).assign(
+                    Date=lambda d: d["GAME_DATE"].dt.strftime("%d/%m/%y"))[
+                    ["Date", "ADVERSAIRE", "MIN", "PTS", "REB", "AST", "FG3M", "WL"]], hide_index=True)
             moyenne = encaisses(equipes[adv], saison)
             if moyenne:
                 st.write(f"**{adv} encaisse** {moyenne:.1f} points par match ({saison})")
@@ -306,9 +341,16 @@ with t2:
             st.error(f"Données adversaire indisponibles : {e}")
 
 with t3:
-    veille = df["GAME_DATE"].dt.date.diff(-1).apply(lambda d: pd.notna(d) and d.days == 1)
-    st.write(f"**Après avoir joué la veille** : {bilan(tout[veille])}")
-    st.write(f"**Avec du repos** : {bilan(tout[~veille])}")
+    try:
+        cal = lire(f"{SITE}/teams/{joueur['equipe_id']}/schedule", season=int(saison[:4]) + 1)
+        jours = {pd.Timestamp(e["date"]).tz_convert("America/New_York").date() for e in cal["events"]}
+        veille = df["GAME_DATE"].apply(lambda d: (d - pd.Timedelta(days=1)).date() in jours)
+        temps = pd.to_numeric(df["MIN"], errors="coerce")
+        for libelle, masque in [("En back-to-back", veille), ("Avec du repos", ~veille)]:
+            detail_min = f", {temps[masque].mean():.0f} min" if masque.any() else ""
+            st.write(f"**{libelle}** : {bilan(tout[masque])}{detail_min}")
+    except Exception:
+        st.write("Calendrier indisponible pour le back-to-back.")
     coequipiers = sorted(n for n, j in joueurs.items() if j["equipe"] == joueur["equipe"] and n != nom)
     star = st.selectbox("Effet de l'absence d'un coéquipier", coequipiers, index=None)
     if star:
