@@ -1,13 +1,12 @@
 """Analyse des derniers matchs NBA par rapport à un seuil.
 
-Installation : pip install streamlit nba_api pandas altair
+Installation : pip install streamlit requests pandas altair
 Lancement    : streamlit run app.py
 """
 import altair as alt
 import pandas as pd
+import requests
 import streamlit as st
-from nba_api.stats.endpoints import playergamelog
-from nba_api.stats.static import players
 
 STATS = {
     "Points": ["PTS"],
@@ -21,18 +20,60 @@ st.set_page_config(page_title="Seuil NBA", page_icon="🏀")
 st.title("Seuil NBA")
 
 
-@st.cache_data
+SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+WEB = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba"
+
+
+def lire(url, **params):
+    r = requests.get(url, params=params, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+    r.raise_for_status()
+    return r.json()
+
+
+@st.cache_data(ttl=86400, show_spinner="Chargement des joueurs…")
 def liste_joueurs():
-    return {p["full_name"]: p["id"] for p in players.get_active_players()}
+    joueurs = {}
+    for t in lire(f"{SITE}/teams")["sports"][0]["leagues"][0]["teams"]:
+        for p in lire(f"{SITE}/teams/{t['team']['id']}/roster")["athletes"]:
+            joueurs[p["fullName"]] = p["id"]
+    return joueurs
 
 
 @st.cache_data(ttl=3600, show_spinner="Récupération des matchs…")
 def matchs(player_id, saison):
-    log = playergamelog.PlayerGameLog(player_id=player_id, season=saison, timeout=30)
-    return log.get_data_frames()[0]
+    # ESPN désigne la saison par son année de fin : 2026-27 donne 2027
+    log = lire(f"{WEB}/athletes/{player_id}/gamelog", season=int(saison[:4]) + 1)
+    lignes = {}
+    for type_saison in log.get("seasonTypes", []):
+        if "Preseason" in type_saison.get("displayName", ""):
+            continue
+        for categorie in type_saison.get("categories", []):
+            for m in categorie.get("events", []):
+                info = log["events"][m["eventId"]]
+                v = dict(zip(log["labels"], m["stats"]))
+                lieu = "@" if info.get("atVs") == "@" else "vs"
+                lignes[m["eventId"]] = {
+                    "GAME_DATE": info["gameDate"],
+                    "ADVERSAIRE": f"{lieu} {info['opponent']['abbreviation']}",
+                    "WL": info.get("gameResult", ""),
+                    "MIN": v["MIN"],
+                    "PTS": int(v["PTS"]),
+                    "REB": int(v["REB"]),
+                    "AST": int(v["AST"]),
+                    "FG3M": int(v["3PT"].split("-")[0]),
+                }
+    df = pd.DataFrame(list(lignes.values()))
+    if not df.empty:
+        df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], utc=True).dt.tz_convert("America/New_York")
+        df = df.sort_values("GAME_DATE", ascending=False)
+    return df
 
 
-joueurs = liste_joueurs()
+try:
+    joueurs = liste_joueurs()
+except Exception as e:
+    st.error(f"ESPN n'a pas répondu. Recharge la page. Détail : {e}")
+    st.stop()
 nom = st.selectbox("Joueur", sorted(joueurs), index=None, placeholder="Tape un nom")
 col1, col2 = st.columns(2)
 stat = col1.selectbox("Statistique", list(STATS))
@@ -47,20 +88,20 @@ if not nom:
 try:
     df = matchs(joueurs[nom], saison)
 except Exception as e:
-    st.error(f"La NBA n'a pas répondu. Réessaie dans un instant. Détail : {e}")
+    st.error(f"ESPN n'a pas répondu. Réessaie dans un instant. Détail : {e}")
     st.stop()
 
 if df.empty:
     st.warning("Aucun match pour ce joueur sur cette saison.")
     st.stop()
 
-# L'API renvoie les matchs du plus récent au plus ancien
+# Les matchs sont triés du plus récent au plus ancien
 df = df.head(nb).copy()
 df["Valeur"] = df[STATS[stat]].sum(axis=1)
-df["Date"] = pd.to_datetime(df["GAME_DATE"], format="mixed")
+df["Date"] = df["GAME_DATE"]
 df["Résultat"] = df["Valeur"].gt(seuil).map({True: "Au-dessus", False: "Pas au-dessus"})
 df = df.sort_values("Date")
-df["Match"] = df["Date"].dt.strftime("%d/%m") + " " + df["MATCHUP"].str[4:]
+df["Match"] = df["Date"].dt.strftime("%d/%m") + " " + df["ADVERSAIRE"]
 
 reussis = int((df["Valeur"] > seuil).sum())
 a, b, c = st.columns(3)
