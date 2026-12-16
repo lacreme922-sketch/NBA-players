@@ -110,7 +110,8 @@ def historique(nom_joueur):
 
 page = st.pills("Rubrique", ["Joueur", "Top", "Sélections"], default="Joueur") or "Joueur"
 if page == "Sélections":
-    st.subheader("Sélections du soir (80 % et plus)")
+    st.subheader("Sélections du soir")
+    pct = st.slider("Taux de réussite minimum (%)", 50, 100, 80, 10)
     nb = st.pills("Derniers matchs", [5, 10], default=10) or 10
     if st.button("Générer les sélections", type="primary"):
         try:
@@ -122,7 +123,7 @@ if page == "Sélections":
         if not affiches:
             st.warning("Aucun match ce soir.")
         minimums = {"Points": 10, "Rebonds": 5, "Passes": 4, "3 points réussis": 2}
-        k = (4 * nb + 4) // 5  # 80 % des matchs, arrondi au-dessus
+        k = -(-pct * nb // 100)  # nombre de matchs à réussir, arrondi au-dessus
         limite = pd.Timestamp.now(tz="America/New_York") - pd.Timedelta(days=10)
         for affiche, equipes_soir in affiches.items():
             noms = [n for n, j in joueurs.items() if j["equipe"] in equipes_soir]
