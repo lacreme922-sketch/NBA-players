@@ -3,6 +3,7 @@
 Installation : pip install streamlit requests pandas
 Lancement    : streamlit run app.py
 """
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 
 import pandas as pd
@@ -57,6 +58,7 @@ def liste_joueurs():
             joueurs[p["fullName"]] = {
                 "id": p["id"],
                 "equipe": equipe.get("abbreviation", ""),
+                "equipe_id": equipe["id"],
                 "poste": p.get("position", {}).get("abbreviation", ""),
                 "photo": p.get("headshot", {}).get("href", ""),
             }
@@ -77,6 +79,7 @@ def matchs(player_id, saison):
                 v = dict(zip(log["labels"], m["stats"]))
                 lieu = "@" if info.get("atVs") == "@" else "vs"
                 lignes[m["eventId"]] = {
+                    "ID": m["eventId"],
                     "GAME_DATE": info["gameDate"],
                     "ADVERSAIRE": f"{lieu} {info['opponent']['abbreviation']}",
                     "WL": info.get("gameResult", ""),
@@ -98,6 +101,60 @@ try:
 except Exception as e:
     st.error(f"ESPN n'a pas répondu. Recharge la page. Détail : {e}")
     st.stop()
+def historique(nom_joueur):
+    try:
+        return nom_joueur, matchs(joueurs[nom_joueur]["id"], "2026-27")
+    except Exception:
+        return nom_joueur, None
+
+
+page = st.pills("Rubrique", ["Joueur", "Top"], default="Joueur") or "Joueur"
+if page == "Top":
+    st.subheader("Les plus réguliers des matchs du soir")
+    stat = st.pills("Statistique", ["Points", "Rebonds", "Passes", "3 points réussis"], default="Points") or "Points"
+    reglages = {"Points": 10, "Rebonds": 5, "Passes": 4, "3 points réussis": 2}
+    mini = st.number_input("Au moins", min_value=1, value=reglages[stat], key=f"top-{stat}")
+    nb = st.pills("Derniers matchs", [5, 10, 20], default=10) or 10
+    taux_min = st.slider("Taux de réussite minimum (%)", 50, 100, 90, 5)
+    if st.button("Lancer la recherche", type="primary"):
+        try:
+            soir = {c["team"]["abbreviation"]
+                    for e in lire(f"{SITE}/scoreboard")["events"]
+                    for c in e["competitions"][0]["competitors"]}
+        except Exception as e:
+            st.error(f"ESPN n'a pas répondu : {e}")
+            st.stop()
+        noms = [n for n, j in joueurs.items() if j["equipe"] in soir]
+        if not noms:
+            st.warning("Aucun match trouvé ce soir.")
+            st.stop()
+        resultats, rates = [], 0
+        barre = st.progress(0.0, text="Analyse des joueurs…")
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for i, (n, d) in enumerate(pool.map(historique, noms), 1):
+                barre.progress(i / len(noms), text=f"{i} / {len(noms)} joueurs")
+                if d is None:
+                    rates += 1
+                    continue
+                if len(d) < nb:
+                    continue
+                v = d[STATS[stat]].sum(axis=1).head(nb)
+                reussis = int((v >= mini).sum())
+                if reussis * 100 >= taux_min * nb:
+                    resultats.append({"Joueur": n, "Équipe": joueurs[n]["equipe"],
+                                      "Taux %": round(100 * reussis / nb),
+                                      "Moyenne": round(float(v.mean()), 1), "Pire match": int(v.min())})
+        barre.empty()
+        if rates:
+            st.warning(f"{rates} joueurs n'ont pas pu être chargés.")
+        if resultats:
+            st.dataframe(pd.DataFrame(resultats).sort_values(["Taux %", "Moyenne"], ascending=False),
+                         hide_index=True)
+        else:
+            st.info("Personne n'atteint ce taux. Baisse le seuil ou le pourcentage.")
+        st.caption("Sur des centaines de joueurs, certains atteignent 90 % par hasard.")
+    st.stop()
+
 nom = st.selectbox("Joueur", sorted(joueurs), index=None, placeholder="🔎 Tape un nom")
 stat = st.pills("Statistique", list(STATS), default="Points") or "Points"
 nb = st.pills("Derniers matchs", [5, 10, 20], default=10) or 10
@@ -108,6 +165,7 @@ if not nom:
     st.info("Choisis un joueur pour lancer l'analyse.")
     st.stop()
 
+mini = st.slider("Minutes jouées au minimum", 0, 40, 0)
 joueur = joueurs[nom]
 try:
     df = matchs(joueur["id"], saison)
@@ -117,6 +175,8 @@ except Exception as e:
 
 if not df.empty and lieu != "Tous":
     df = df[df["ADVERSAIRE"].str.startswith("@") == (lieu == "Extérieur")]
+if not df.empty:
+    df = df[pd.to_numeric(df["MIN"], errors="coerce") >= mini]
 if df.empty:
     st.warning("Aucun match trouvé avec ces choix.")
     st.stop()
@@ -155,6 +215,76 @@ a, b, c = st.columns(3)
 a.metric("Moyenne", f"{valeurs.mean():.1f}")
 b.metric("Médiane", f"{valeurs.median():g}")
 c.metric("Minutes", f"{pd.to_numeric(df['MIN'].head(nb), errors='coerce').mean():.0f}")
+
+def bilan(masque_ou_serie):
+    v = masque_ou_serie
+    if len(v) == 0:
+        return "aucun match"
+    return f"{(v > seuil).mean():.0%} ({int((v > seuil).sum())}/{len(v)}), moyenne {v.mean():.1f}"
+
+
+@st.cache_data(ttl=3600)
+def encaisses(equipe_id, saison):
+    data = lire(f"{SITE}/teams/{equipe_id}/schedule", season=int(saison[:4]) + 1)
+    pts = []
+    for e in data.get("events", []):
+        for c in e["competitions"][0]["competitors"]:
+            if str(c["id"]) != str(equipe_id) and "score" in c:
+                pts.append(float(c["score"]["value"]))
+    return sum(pts) / len(pts) if pts else None
+
+
+st.subheader("Analyse")
+t1, t2, t3, t4 = st.tabs(["Forme", "Adversaire", "Contexte", "Cote"])
+
+with t1:
+    for libelle, n in [("5 derniers", 5), ("10 derniers", 10), ("20 derniers", 20), ("Saison", len(tout))]:
+        st.write(f"**{libelle}** : {bilan(tout.head(n))}")
+    minutes = pd.to_numeric(df["MIN"], errors="coerce")
+    st.write(f"**Minutes** : {minutes.head(5).mean():.1f} sur les 5 derniers, {minutes.mean():.1f} sur la saison")
+    ecart = valeurs - seuil
+    st.write(f"**Marge moyenne** : {ecart.mean():+.1f} par rapport au seuil")
+    st.write(f"**Matchs serrés** (à 2 près) : {int((ecart.abs() <= 2).sum())} sur {len(valeurs)}")
+    if len(valeurs) > 1:
+        st.write(f"**Régularité** : écart-type de {valeurs.std():.1f} (plus il est bas, plus il est régulier)")
+
+with t2:
+    equipes = {j["equipe"]: j["equipe_id"] for j in joueurs.values() if j["equipe"] != joueur["equipe"]}
+    adv = st.selectbox("Adversaire du soir", sorted(equipes), index=None, placeholder="Choisis l'équipe")
+    if adv:
+        try:
+            deux = [matchs(joueur["id"], a) for a in ("2026-27", "2025-26")]
+            histo = pd.concat([d for d in deux if not d.empty])
+            face = histo[histo["ADVERSAIRE"].str.split().str[-1] == adv]
+            st.write(f"**Face à {adv}** (2 saisons) : "
+                     f"{bilan(face[STATS[stat]].sum(axis=1)) if len(face) else 'aucun match'}")
+            moyenne = encaisses(equipes[adv], saison)
+            if moyenne:
+                st.write(f"**{adv} encaisse** {moyenne:.1f} points par match ({saison})")
+        except Exception as e:
+            st.error(f"Données adversaire indisponibles : {e}")
+
+with t3:
+    veille = df["GAME_DATE"].dt.date.diff(-1).apply(lambda d: pd.notna(d) and d.days == 1)
+    st.write(f"**Après avoir joué la veille** : {bilan(tout[veille])}")
+    st.write(f"**Avec du repos** : {bilan(tout[~veille])}")
+    coequipiers = sorted(n for n, j in joueurs.items() if j["equipe"] == joueur["equipe"] and n != nom)
+    star = st.selectbox("Effet de l'absence d'un coéquipier", coequipiers, index=None)
+    if star:
+        try:
+            autre = matchs(joueurs[star]["id"], saison)
+            avec = df["ID"].isin(autre["ID"] if not autre.empty else [])
+            st.write(f"**Avec {star}** : {bilan(tout[avec])}")
+            st.write(f"**Sans {star}** : {bilan(tout[~avec])}")
+        except Exception as e:
+            st.error(f"Données indisponibles : {e}")
+
+with t4:
+    cote = st.number_input("Cote proposée (plus de " + f"{seuil:g})", min_value=1.01, value=1.80, step=0.05)
+    requis = 1 / cote
+    st.write(f"**Taux nécessaire pour ne pas perdre** : {requis:.0%}")
+    st.write(f"**Taux observé** sur {len(valeurs)} matchs : {taux:.0%} ({(taux - requis) * 100:+.0f} points)")
+    st.warning("Un écart positif sur peu de matchs ne prouve pas que le pari est rentable.")
 
 with st.expander("Détail des matchs"):
     detail = df.head(nb).assign(Date=df["GAME_DATE"].head(nb).dt.strftime("%d/%m"))
