@@ -5,6 +5,7 @@ Lancement    : streamlit run app.py
 """
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
+from math import erf, sqrt
 
 import pandas as pd
 import requests
@@ -18,25 +19,46 @@ STATS = {
     "Points + rebonds + passes": ["PTS", "REB", "AST"],
 }
 
-st.set_page_config(page_title="Seuil NBA", page_icon="🏀")
+st.set_page_config(page_title="NOVA · NBA", page_icon="🏀")
 st.markdown("""<style>
-.carte{background:linear-gradient(160deg,#14213d,#0b0f1a);border:2px solid #ff8a3d;border-radius:24px;padding:18px;color:#fff;margin-bottom:12px}
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;900&family=Rajdhani:wght@500;700&display=swap');
+.stApp{background:radial-gradient(ellipse at 50% -10%,#3b1a78 0,#0a0b24 45%,#02030a);color:#eef4ff}
+.stApp::before{content:"";position:fixed;inset:45% -50% 0;pointer-events:none;opacity:.22;
+ background:linear-gradient(#00f0ff 1px,transparent 1px) 0 0/44px 44px,linear-gradient(90deg,#00f0ff 1px,transparent 1px) 0 0/44px 44px;
+ transform:perspective(320px) rotateX(58deg);animation:sol 3s linear infinite}
+@keyframes sol{to{background-position:0 44px,0 0}}
+@keyframes reflet{to{background-position:200% 0}}
+@keyframes halo{50%{box-shadow:0 0 38px #b14bffaa,inset 0 0 30px #00f0ff22}}
+header[data-testid="stHeader"]{background:transparent}
+.stApp p,.stApp label,.stApp summary{color:#eef4ff;font-family:Rajdhani,sans-serif;font-size:17px;font-weight:700}
+.stApp h3{font-family:Orbitron,sans-serif;font-size:19px;color:#7ff6ff}
+.logo{font:900 62px Orbitron,sans-serif;text-align:center;letter-spacing:14px;background:linear-gradient(90deg,#00f0ff,#b14bff,#ff3df0,#00f0ff);background-size:200%;-webkit-background-clip:text;color:transparent;animation:reflet 5s linear infinite;filter:drop-shadow(0 0 18px #7a5cff)}
+.sous{text-align:center;font:600 11px Orbitron,sans-serif;letter-spacing:6px;color:#7ff6ff;margin-bottom:18px}
+.carte{background:linear-gradient(150deg,#ffffff18,#ffffff05);border:1px solid #00f0ff88;border-radius:26px;padding:20px;color:#fff;margin-bottom:12px;backdrop-filter:blur(14px);animation:halo 3s ease-in-out infinite;box-shadow:0 0 18px #00f0ff44;font-family:Rajdhani,sans-serif}
 .haut{display:flex;justify-content:space-between;align-items:flex-end;gap:8px}
-.nom{font-size:28px;font-weight:800;line-height:1.1}
-.info{color:#aab4cf;font-size:14px}
-.photo{width:52%;max-width:220px}
-.gros{font-size:56px;font-weight:900;line-height:1}
-.taux{text-align:right;font-size:44px;font-weight:900;line-height:1}
-.jauge{height:10px;background:#2a3350;border-radius:5px;margin:10px 0 16px}
-.jauge div{height:10px;background:#ff8a3d;border-radius:5px}
+.nom{font:900 24px Orbitron,sans-serif;line-height:1.2}
+.info{color:#9fd4ff;font-size:15px;font-weight:700}
+.photo{width:52%;max-width:230px;filter:drop-shadow(0 0 16px #00f0ffaa)}
+.gros{font:900 56px Orbitron,sans-serif;color:#fff;text-shadow:0 0 22px #00f0ff}
+.taux{text-align:right;font:900 42px Orbitron,sans-serif;color:#7ff6ff;text-shadow:0 0 18px #00f0ff}
+.jauge{height:10px;background:#1a2350;border-radius:5px;margin:10px 0 16px}
+.jauge div{height:10px;border-radius:5px;background:linear-gradient(90deg,#00f0ff,#b14bff,#ff3df0);box-shadow:0 0 14px #b14bff}
 .defil{overflow-x:auto}
 .barres{display:flex;align-items:flex-end;gap:5px;height:210px;position:relative}
-.col{flex:1;min-width:24px;text-align:center;font-size:12px}
-.barre{border-radius:8px 8px 2px 2px}
-.adv{font-size:9px;color:#aab4cf;height:26px;margin-top:4px}
-.ligne{position:absolute;left:0;right:0;border-top:2px dashed #fff;opacity:.7}
-</style>""", unsafe_allow_html=True)
-st.title("🏀 Seuil NBA")
+.col{flex:1;min-width:24px;text-align:center;font-size:13px}
+.barre{border-radius:8px 8px 2px 2px;box-shadow:0 0 12px #ffffff33}
+.adv{font-size:9px;color:#9fd4ff;height:26px;margin-top:4px}
+.ligne{position:absolute;left:0;right:0;border-top:2px dashed #7ff6ff;box-shadow:0 0 8px #00f0ff}
+.pick{display:flex;justify-content:space-between;align-items:center;gap:10px;background:linear-gradient(90deg,#00f0ff1f,#b14bff1f);border:1px solid #b14bff66;border-radius:16px;padding:8px 14px;margin-bottom:8px;color:#fff;font:700 17px Rajdhani,sans-serif}
+.pick img{width:52px;height:40px;object-fit:cover}
+.pick span{flex:1}
+.pick b{font:900 20px Orbitron,sans-serif;color:#7ff6ff;text-shadow:0 0 10px #00f0ff}
+[data-testid="stMetric"],[data-testid="stExpander"]{background:#ffffff0d;border:1px solid #00f0ff44;border-radius:16px;padding:8px}
+[data-testid="stMetricValue"]{font-family:Orbitron,sans-serif;color:#7ff6ff}
+.stButton button{width:100%;background:linear-gradient(90deg,#00c2ff,#8a2be2,#ff3df0);border:0;border-radius:14px;box-shadow:0 0 22px #8a2be2aa}
+.stButton button p{font-family:Orbitron,sans-serif;font-size:14px}
+</style><div class="logo">NOVA</div><div class="sous">NBA · ANALYSE NOUVELLE GÉNÉRATION</div>""", unsafe_allow_html=True)
+
 
 
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
@@ -129,6 +151,42 @@ def soiree():
     return {e["shortName"]: clubs(e) for e in events}, veille
 
 
+@st.cache_data(ttl=3600)
+def bilan_equipe(equipe_id):
+    """Victoires et écart moyen de points, sur la saison et les 10 derniers matchs."""
+    ecarts = []
+    for e in sorted(lire(f"{SITE}/teams/{equipe_id}/schedule").get("events", []), key=lambda e: e["date"]):
+        c = e["competitions"][0]
+        if not c["status"]["type"]["completed"]:
+            continue
+        moi = next(x for x in c["competitors"] if str(x["id"]) == str(equipe_id))
+        autre = next(x for x in c["competitors"] if x is not moi)
+        ecarts.append(float(moi["score"]["value"]) - float(autre["score"]["value"]))
+    dix = ecarts[-10:]
+    return {"n": len(ecarts), "v": sum(x > 0 for x in ecarts), "diff": sum(ecarts) / len(ecarts),
+            "v10": sum(x > 0 for x in dix), "n10": len(dix), "diff10": sum(dix) / len(dix)}
+
+
+def pronostic(affiche, veille):
+    ext, dom = affiche.replace(" VS ", " @ ").split(" @ ")
+    ids = {j["equipe"]: j["equipe_id"] for j in joueurs.values()}
+    b = {eq: bilan_equipe(ids[eq]) for eq in (dom, ext)}
+    force = {eq: 0.6 * x["diff"] + 0.4 * x["diff10"] for eq, x in b.items()}
+    # écart attendu pour l'équipe à domicile : niveau, avantage du terrain, fatigue
+    marge = force[dom] - force[ext] + 2.5 - 2 * (dom in veille) + 2 * (ext in veille)
+    p = 0.5 * (1 + erf(marge / (13 * sqrt(2))))
+    gagnant, perdant, p = (dom, ext, p) if p >= 0.5 else (ext, dom, 1 - p)
+    g, q = b[gagnant], b[perdant]
+    raisons = [f"Saison : {g['v']}/{g['n']} victoires contre {q['v']}/{q['n']} pour {perdant}",
+               f"Forme : {g['v10']}/{g['n10']} sur les derniers matchs contre {q['v10']}/{q['n10']}",
+               f"Écart moyen : {g['diff']:+.1f} points contre {q['diff']:+.1f}"]
+    if gagnant == dom:
+        raisons.append("Joue à domicile")
+    if perdant in veille:
+        raisons.append(f"{perdant} a joué la veille")
+    return gagnant, round(100 * p), raisons
+
+
 page = st.pills("Rubrique", ["Joueur", "Top", "Sélections"], default="Joueur") or "Joueur"
 if page == "Sélections":
     st.subheader("Sélections du soir")
@@ -153,6 +211,15 @@ if page == "Sélections":
                 for eq in equipes_soir:
                     if eq in veille_soir:
                         st.warning(f"{eq} est en back-to-back (a joué la veille)")
+                try:
+                    gagnant, proba, raisons = pronostic(affiche, veille_soir)
+                    st.markdown(f'<div class="carte"><div class="info">VAINQUEUR PROBABLE</div>'
+                                f'<div class="haut"><div class="nom">{gagnant}</div><div class="taux">{proba}%</div></div>'
+                                f'<div class="jauge"><div style="width:{proba}%"></div></div>'
+                                + "".join(f'<div class="info">▸ {escape(r)}</div>' for r in raisons)
+                                + '</div>', unsafe_allow_html=True)
+                except Exception:
+                    st.caption("Pronostic indisponible pour ce match.")
                 for stat_nom, plancher in minimums.items():
                     choix = []
                     for n, d in logs:
@@ -166,7 +233,9 @@ if page == "Sélections":
                     if not choix:
                         st.write("Aucune sélection.")
                     for ligne, ok, n, eq in sorted(choix, reverse=True)[:5]:
-                        st.write(f"{n} ({eq}) : {ligne}+ ({ok}/{nb})")
+                        st.markdown(f'<div class="pick"><img src="{escape(joueurs[n]["photo"])}">'
+                                    f'<span>{escape(n)}<br><small>{eq} · {ok}/{nb}</small></span><b>{ligne}+</b></div>',
+                                    unsafe_allow_html=True)
                 rates = sum(d is None for _, d in logs)
                 if rates:
                     st.caption(f"{rates} joueurs non chargés.")
