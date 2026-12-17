@@ -187,6 +187,23 @@ def pronostic(affiche, veille):
     return gagnant, round(100 * p), raisons
 
 
+@st.cache_data(ttl=600)
+def blessures():
+    """{nom du joueur: statut ESPN}"""
+    return {i["athlete"]["displayName"]: i.get("status", "?")
+            for equipe in lire(f"{SITE}/injuries")["injuries"] for i in equipe["injuries"]}
+
+
+def absent(statut):
+    return statut.lower() in ("out", "suspension", "injured reserve", "doubtful")
+
+
+try:
+    blesses = blessures()
+except Exception:
+    blesses = {}
+    st.warning("Liste des blessés indisponible : vérifie toi-même les absents.")
+
 page = st.pills("Rubrique", ["Joueur", "Top", "Sélections"], default="Joueur") or "Joueur"
 if page == "Sélections":
     st.subheader("Sélections du soir")
@@ -220,10 +237,14 @@ if page == "Sélections":
                                 + '</div>', unsafe_allow_html=True)
                 except Exception:
                     st.caption("Pronostic indisponible pour ce match.")
+                for n, statut in blesses.items():
+                    if n in joueurs and joueurs[n]["equipe"] in equipes_soir:
+                        icone = "❌" if absent(statut) else "⚠️"
+                        st.write(f"{icone} {n} ({joueurs[n]['equipe']}) : {statut}")
                 for stat_nom, plancher in minimums.items():
                     choix = []
                     for n, d in logs:
-                        if d is None or len(d) < nb or d["GAME_DATE"].iloc[0] < limite:
+                        if absent(blesses.get(n, "")) or d is None or len(d) < nb or d["GAME_DATE"].iloc[0] < limite:
                             continue
                         v = d[STATS[stat_nom]].sum(axis=1).head(nb)
                         ligne = int(v.sort_values(ascending=False).iloc[k - 1])
@@ -234,7 +255,7 @@ if page == "Sélections":
                         st.write("Aucune sélection.")
                     for ligne, ok, n, eq in sorted(choix, reverse=True)[:5]:
                         st.markdown(f'<div class="pick"><img src="{escape(joueurs[n]["photo"])}">'
-                                    f'<span>{escape(n)}<br><small>{eq} · {ok}/{nb}</small></span><b>{ligne}+</b></div>',
+                                    f'<span>{escape(n)}{" ⚠️ incertain" if n in blesses else ""}<br><small>{eq} · {ok}/{nb}</small></span><b>{ligne}+</b></div>',
                                     unsafe_allow_html=True)
                 rates = sum(d is None for _, d in logs)
                 if rates:
@@ -255,7 +276,7 @@ if page == "Top":
         except Exception as e:
             st.error(f"ESPN n'a pas répondu : {e}")
             st.stop()
-        noms = [n for n, j in joueurs.items() if j["equipe"] in soir]
+        noms = [n for n, j in joueurs.items() if j["equipe"] in soir and not absent(blesses.get(n, ""))]
         if not noms:
             st.warning("Aucun match trouvé ce soir.")
             st.stop()
@@ -298,6 +319,8 @@ if not nom:
 
 mini = st.slider("Minutes jouées au minimum", 0, 40, 0)
 joueur = joueurs[nom]
+if nom in blesses:
+    st.warning(f"Blessure : {nom} est noté « {blesses[nom]} »")
 try:
     df = matchs(joueur["id"], saison)
 except Exception as e:
