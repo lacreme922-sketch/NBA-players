@@ -5,6 +5,7 @@ Lancement    : streamlit run app.py
 """
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
+import re
 from math import erf, sqrt
 
 import pandas as pd
@@ -154,7 +155,7 @@ def soiree():
 @st.cache_data(ttl=3600)
 def bilan_equipe(equipe_id):
     """Victoires et écart moyen de points, sur la saison et les 10 derniers matchs."""
-    ecarts = []
+    ecarts, marques = [], []
     for e in sorted(lire(f"{SITE}/teams/{equipe_id}/schedule").get("events", []), key=lambda e: e["date"]):
         c = e["competitions"][0]
         if not c["status"]["type"]["completed"]:
@@ -162,9 +163,54 @@ def bilan_equipe(equipe_id):
         moi = next(x for x in c["competitors"] if str(x["id"]) == str(equipe_id))
         autre = next(x for x in c["competitors"] if x is not moi)
         ecarts.append(float(moi["score"]["value"]) - float(autre["score"]["value"]))
+        marques.append((float(moi["score"]["value"]), float(autre["score"]["value"])))
     dix = ecarts[-10:]
-    return {"n": len(ecarts), "v": sum(x > 0 for x in ecarts), "diff": sum(ecarts) / len(ecarts),
+    return {"pour": sum(x[0] for x in marques) / len(marques), "contre": sum(x[1] for x in marques) / len(marques),
+            "n": len(ecarts), "v": sum(x > 0 for x in ecarts), "diff": sum(ecarts) / len(ecarts),
             "v10": sum(x > 0 for x in dix), "n10": len(dix), "diff10": sum(dix) / len(dix)}
+
+
+@st.cache_data(ttl=600)
+def cotes_soir():
+    jour = pd.Timestamp.now(tz="America/New_York")
+    for _ in range(4):
+        evs = [e for e in scoreboard(jour) if e["status"]["type"]["state"] != "post"]
+        if evs:
+            break
+        jour += pd.Timedelta(days=1)
+    sortie = {}
+    for e in evs:
+        o = (e["competitions"][0].get("odds") or [{}])[0]
+        sortie[e["shortName"]] = (o.get("details"), o.get("overUnder"))
+    return sortie
+
+
+def phi(x):
+    return 0.5 * (1 + erf(x / sqrt(2)))
+
+
+def montante(affiche, details, total, veille):
+    """Le pari à cote d'environ 2 (handicap ou total, ~1,91) que le modèle juge le plus probable."""
+    ext, dom = affiche.replace(" VS ", " @ ").split(" @ ")
+    ids = {j["equipe"]: j["equipe_id"] for j in joueurs.values()}
+    b = {eq: bilan_equipe(ids[eq]) for eq in (dom, ext)}
+    force = {eq: 0.6 * x["diff"] + 0.4 * x["diff10"] for eq, x in b.items()}
+    marge = force[dom] - force[ext] + 2.5 - 2 * (dom in veille) + 2 * (ext in veille)
+    options = []
+    m = re.match(r"([A-Z]{2,4}) ([+-]?\d+(?:\.\d+)?)", details or "")
+    if m:
+        fav, h = m.group(1), -abs(float(m.group(2)))
+        autre = ext if fav == dom else dom
+        mf = marge if fav == dom else -marge
+        p = phi((mf + h) / 12)
+        options.append((p, f"{fav} {h:g} (handicap)", f"Écart attendu {mf:+.1f} pts pour {fav}, ligne à {h:g}"))
+        options.append((1 - p, f"{autre} +{abs(h):g} (handicap)", f"{autre} ne perd pas de plus de {abs(h):g} pts dans {100 * (1 - p):.0f} % des cas du modèle"))
+    if total:
+        tot = (b[dom]["pour"] + b[ext]["contre"]) / 2 + (b[ext]["pour"] + b[dom]["contre"]) / 2
+        p = phi((tot - total) / 17)
+        options.append((p, f"Plus de {total:g} points", f"Total attendu {tot:.1f} pts, ligne à {total:g}"))
+        options.append((1 - p, f"Moins de {total:g} points", f"Total attendu {tot:.1f} pts, ligne à {total:g}"))
+    return max(options) if options else None
 
 
 def pronostic(affiche, veille):
@@ -204,7 +250,37 @@ except Exception:
     blesses = {}
     st.warning("Liste des blessés indisponible : vérifie toi-même les absents.")
 
-page = st.pills("Rubrique", ["Joueur", "Top", "Sélections"], default="Joueur") or "Joueur"
+page = st.pills("Rubrique", ["Joueur", "Top", "Sélections", "Montante"], default="Joueur") or "Joueur"
+if page == "Montante":
+    st.subheader("Montante du soir")
+    st.caption("Un pari par match, à cote d'environ 2 (handicap ou total, autour de 1,91). Vérifie la cote chez ton bookmaker.")
+    if st.button("Générer la montante", type="primary"):
+        try:
+            affiches, veille_soir = soiree()
+            cotes = cotes_soir()
+        except Exception as e:
+            st.error(f"ESPN n'a pas répondu : {e}")
+            st.stop()
+        total_p, n = 1.0, 0
+        for affiche in affiches:
+            try:
+                res = montante(affiche, *cotes.get(affiche, (None, None)), veille_soir)
+            except Exception:
+                res = None
+            if not res:
+                st.caption(f"{affiche} : pas de ligne de cote disponible.")
+                continue
+            p, pari, raison = res
+            total_p *= p
+            n += 1
+            st.markdown(f'<div class="carte"><div class="info">{escape(affiche)}</div><div class="haut"><div class="nom">{escape(pari)}</div>'
+                        f'<div class="taux">{p:.0%}</div></div><div class="jauge"><div style="width:{p:.0%}"></div></div>'
+                        f'<div class="info">▸ {escape(raison)}</div></div>', unsafe_allow_html=True)
+        if n:
+            st.write(f"**Combiné des {n} paris** : cote d'environ {1.91 ** n:.1f}, chances estimées {total_p:.1%}.")
+        st.warning("Les pourcentages sont une estimation simple, ignorent les blessés, et un combiné se perd dès qu'un pari tombe. Ne mise que ce que tu peux perdre.")
+    st.stop()
+
 if page == "Sélections":
     st.subheader("Sélections du soir")
     pct = st.slider("Taux de réussite minimum (%)", 50, 100, 80, 10)
