@@ -250,7 +250,52 @@ except Exception:
     blesses = {}
     st.warning("Liste des blessés indisponible : vérifie toi-même les absents.")
 
-page = st.pills("Rubrique", ["Joueur", "Top", "Sélections", "Montante", "Montante joueur"], default="Joueur") or "Joueur"
+page = st.pills("Rubrique", ["Joueur", "Top", "Sélections", "Montante", "Montante joueur", "Combiné joueurs"], default="Joueur") or "Joueur"
+if page == "Combiné joueurs":
+    st.subheader("Combiné joueurs du soir")
+    st.caption("Plusieurs sélections sûres par match, à combiner pour atteindre une cote d'au moins 2,00.")
+    legs = st.pills("Sélections par match", [2, 3, 4], default=2) or 2
+    if st.button("Générer le combiné", type="primary"):
+        try:
+            affiches, veille_soir = soiree()
+        except Exception as e:
+            st.error(f"ESPN n'a pas répondu : {e}")
+            st.stop()
+        planchers = {"Points": 10, "Rebonds": 5, "Passes": 4, "3 points réussis": 2}
+        limite = pd.Timestamp.now(tz="America/New_York") - pd.Timedelta(days=10)
+        for affiche, equipes_soir in affiches.items():
+            noms = [x for x, j in joueurs.items() if j["equipe"] in equipes_soir and not absent(blesses.get(x, ""))]
+            with st.spinner(f"Analyse de {affiche}…"), ThreadPoolExecutor(max_workers=8) as pool:
+                logs = list(pool.map(historique, noms))
+            choix = []
+            for x, d in logs:
+                if d is None or len(d) < 10 or d["GAME_DATE"].iloc[0] < limite:
+                    continue
+                for stat_nom, plancher in planchers.items():
+                    v = d[STATS[stat_nom]].sum(axis=1).head(10)
+                    ligne = int(v.sort_values(ascending=False).iloc[7])
+                    if ligne >= plancher:
+                        choix.append(((v >= ligne).mean(), ligne / max(v.mean(), 1), x, stat_nom, ligne - 0.5))
+            vus, pris = set(), []
+            for c in sorted(choix, reverse=True):
+                if c[2] not in vus and len(pris) < legs:
+                    vus.add(c[2])
+                    pris.append(c)
+            proba = 1.0
+            lignes = ""
+            for taux, _, x, stat_nom, ligne in pris:
+                proba *= taux
+                lignes += f'<div class="info">▸ {escape(x)} : plus de {ligne:g} {escape(stat_nom.lower())} ({taux:.0%} des 10 derniers)</div>'
+            if pris:
+                st.markdown(f'<div class="carte"><div class="haut"><div class="nom">{escape(affiche)}</div>'
+                            f'<div class="taux">{proba:.0%}</div></div><div class="jauge"><div style="width:{proba:.0%}"></div></div>{lignes}</div>',
+                            unsafe_allow_html=True)
+            else:
+                st.caption(f"{affiche} : aucun pick.")
+        st.warning("Vérifie que la cote combinée chez ton bookmaker est bien d'au moins 2,00 : sinon ajoute une sélection. "
+                   "Combiner ne rend pas le pari plus sûr : les chances s'additionnent en se multipliant, donc elles baissent à chaque ajout.")
+    st.stop()
+
 if page == "Montante joueur":
     st.subheader("Montante joueur du soir")
     st.caption("Un pick par match sur une ligne placée au niveau ou au-dessus de la moyenne du joueur : "
