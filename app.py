@@ -6,7 +6,7 @@ Lancement    : streamlit run app.py
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 import re
-from math import erf, sqrt
+from math import erf, floor, sqrt
 
 import pandas as pd
 import requests
@@ -250,7 +250,54 @@ except Exception:
     blesses = {}
     st.warning("Liste des blessés indisponible : vérifie toi-même les absents.")
 
-page = st.pills("Rubrique", ["Joueur", "Top", "Sélections", "Montante"], default="Joueur") or "Joueur"
+page = st.pills("Rubrique", ["Joueur", "Top", "Sélections", "Montante", "Montante joueur"], default="Joueur") or "Joueur"
+if page == "Montante joueur":
+    st.subheader("Montante joueur du soir")
+    st.caption("Un pick par match sur une ligne placée au niveau ou au-dessus de la moyenne du joueur : "
+               "le genre de ligne payé autour de 2,00 ou plus. Vérifie que ta cote est bien d'au moins 2,00.")
+    if st.button("Générer la montante joueur", type="primary"):
+        try:
+            affiches, veille_soir = soiree()
+        except Exception as e:
+            st.error(f"ESPN n'a pas répondu : {e}")
+            st.stop()
+        planchers = {"Points": 10, "Rebonds": 5, "Passes": 4, "3 points réussis": 2}
+        limite = pd.Timestamp.now(tz="America/New_York") - pd.Timedelta(days=10)
+        total, n = 1.0, 0
+        for affiche, equipes_soir in affiches.items():
+            noms = [x for x, j in joueurs.items() if j["equipe"] in equipes_soir and not absent(blesses.get(x, ""))]
+            with st.spinner(f"Analyse de {affiche}…"), ThreadPoolExecutor(max_workers=8) as pool:
+                logs = list(pool.map(historique, noms))
+            meilleur = None
+            for x, d in logs:
+                if d is None or len(d) < 10 or d["GAME_DATE"].iloc[0] < limite:
+                    continue
+                for stat_nom, plancher in planchers.items():
+                    v = d[STATS[stat_nom]].sum(axis=1)
+                    moy = v.mean()
+                    if moy < plancher:
+                        continue
+                    ligne = floor(moy) + 0.5 if floor(moy) + 0.5 >= moy else floor(moy) + 1.5
+                    recent, saison_taux = (v.head(10) > ligne).mean(), (v > ligne).mean()
+                    score = 0.6 * recent + 0.4 * saison_taux
+                    if meilleur is None or score > meilleur[0]:
+                        meilleur = (score, x, stat_nom, ligne, recent, saison_taux, moy)
+            if not meilleur:
+                st.caption(f"{affiche} : aucun pick.")
+                continue
+            score, x, stat_nom, ligne, recent, saison_taux, moy = meilleur
+            total *= score
+            n += 1
+            st.markdown(f'<div class="carte"><div class="info">{escape(affiche)}</div><div class="haut"><div class="nom">{escape(x)}<br>'
+                        f'<small>Plus de {ligne:g} · {stat_nom}</small></div><div class="taux">{score:.0%}</div></div>'
+                        f'<div class="jauge"><div style="width:{score:.0%}"></div></div>'
+                        f'<div class="info">▸ Moyenne {moy:.1f} · au-dessus {recent:.0%} des 10 derniers, {saison_taux:.0%} de la saison</div>'
+                        f'</div>', unsafe_allow_html=True)
+        if n:
+            st.write(f"**Combiné des {n} picks** : chances estimées {total:.1%} (si les matchs sont indépendants).")
+        st.warning("Les lignes sont estimées : les vraies lignes et cotes viennent de ton bookmaker. Un seul pick perdu fait perdre le combiné.")
+    st.stop()
+
 if page == "Montante":
     st.subheader("Montante du soir")
     st.caption("Un pari par match, à cote d'environ 2 (handicap ou total, autour de 1,91). Vérifie la cote chez ton bookmaker.")
